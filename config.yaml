@@ -1,0 +1,57 @@
+video: "demo/sample_video.mp4"
+sample_fps: 6
+classes_considered: ["person", "car", "bicycle"]
+
+homography:
+  image_points: []   # will be filled by calibrate_click.py
+  bev_points: []     # will be filled by calibrate_click.py
+  undistort: false
+
+count_lines:
+  east_west: [[0,12],[60,12]]
+
+rois:
+  crosswalk: [[20,10],[40,10],[40,14],[20,14]]
+
+det:
+  mode: "seg"
+  weights: "yolo11s-seg.pt"
+  conf_thres: 0.30          # global floor
+  min_area_px: 120          # drop tiny specks
+  det_interval: 5 
+  class_min_conf:           # stricter per-class thresholds
+    person: 0.30
+    bicycle: 0.30
+    motorcycle: 0.30
+    car: 0.35
+    bus: 0.40
+    truck: 0.40
+
+# margin filter for detections (choose ONE mode)
+margin_filter:
+  mode: "outer"
+  pct: 0.10
+
+tracker:
+  name: "ultralytics"
+  weights: "yolo11s.pt"             # or your local engine/pt
+  tracker_yaml: "botsort_reid.yaml" # ships with ultralytics
+  conf: 0.35
+  iou: 0.6
+  imgsz: 960
+  device: null
+  top_k: 30
+
+classes_considered: ["person","bicycle","motorcycle","car","bus","truck"]
+
+viz:
+  enable: true
+  out_video_path: "out/clip_001/overlay.mp4"
+
+watch_zone:
+  mode: "poly"          # "rect" | "poly"
+  norm_rect: [[0.2,0.5],[0.6,0.9]]
+  norm_poly: [[0.35,0.7],[0.58,0.7],[0.58,0.75],[0.15,0.75]]
+  tag: "CROSSWALK_ZONE"
+  hit_mode: "anchor"    # "anchor" | "bbox"
+  anchor: "bottom_center"
