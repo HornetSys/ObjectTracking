@@ -1,5 +1,6 @@
 # src/tracker_botsort.py
 from __future__ import annotations
+from collections import deque
 from typing import List, Tuple, Dict, Optional
 import numpy as np
 import torch
@@ -151,21 +152,29 @@ class BoTSORT(BaseTracker):
 
     def __init__(
         self,
-        iou_thres: float = 0.25,      # min IoU to consider a match
+        iou_thres: float = 0.05,      # min IoU to consider a match (low = tolerate fast motion)
         app_thres: float = 0.45,      # max cosine distance allowed
-        max_age: int = 20,            # max consecutive misses before prune
+        max_age: int = 30,            # max consecutive misses before prune
         min_hits: int = 2,            # matches to confirm a new track
         device: Optional[str] = None,
         enable_gmc: bool = False,     # placeholder; not used (static camera)
         # Joint cost weights (will be normalized to sum 1)
-        w_bbox: float = 0.40,
-        w_mask: float = 0.30,
-        w_app:  float = 0.20,
+        w_bbox: float = 0.30,
+        w_mask: float = 0.15,
+        w_app:  float = 0.45,
         w_shape:float = 0.10,
         # Kalman parameters
         dt: float = 1.0,
-        proc_var: float = 1.0,
+        proc_var: float = 20.0,       # high = KF tolerates large between-frame jumps
         meas_var: float = 4.0,
+        # Static suppression: tracks that move less than this over the history window
+        # are hidden from output (catches lamp-posts, signs mis-detected as person)
+        static_min_disp_px: float = 20.0,
+        static_history: int = 15,
+        # Lost-track gallery: keep confirmed track features for this long after death
+        # so a reappearing person gets their original ID back instead of a new one
+        gallery_ttl_s: float = 5.0,
+        gallery_thres: float = 0.40,
     ):
         self.iou_thres = float(iou_thres)
         self.app_thres = float(app_thres)
@@ -183,9 +192,19 @@ class BoTSORT(BaseTracker):
         self.w_app  = float(w_app)  / s
         self.w_shape= float(w_shape)/ s
 
+        # Lost-track gallery: {old_track_id: (feat_tensor, died_at_s)}
+        self.gallery_ttl_s = float(gallery_ttl_s)
+        self.gallery_thres = float(gallery_thres)
+        self._lost_gallery: Dict[int, Tuple[torch.Tensor, float]] = {}
+
         # Kalman filter per track
         self.kf = KF(dt=dt, proc_var=proc_var, meas_var=meas_var)
         self.kf_state: Dict[int, Tuple[np.ndarray, np.ndarray]] = {}
+
+        # Static suppression
+        self.static_min_disp_px = float(static_min_disp_px)
+        self.static_history = int(static_history)
+        self._pos_history: Dict[int, deque] = {}  # track_id -> deque of (cx, cy)
 
     # ---------------------------- internal helpers ----------------------------
     def _mahalanobis_ok(self, x, P, det_xyxy, chi2_thr=16.3):
@@ -273,40 +292,36 @@ class BoTSORT(BaseTracker):
         gate = np.ones((N, M), dtype=bool)
         for i, t in enumerate(tracks):
             for j, d in enumerate(dets):
-                # Existing gates
                 ok_cls = (d.cls == t.cls)
                 iou_ok = (1.0 - C_bbox[i, j]) >= self.iou_thres
                 app_ok = (C_app[i, j] <= self.app_thres) if np.isfinite(C_app[i, j]) else True
-                
-                # NEW: KF Mahalanobis gate
+                # Strong appearance match bypasses IoU gate (handles fast-moving targets
+                # where KF prediction lags and IoU is near zero)
+                strong_app = np.isfinite(C_app[i, j]) and C_app[i, j] < 0.35
+
                 x, P = self.kf_state.get(t.track_id, (None, None))
                 maha_ok = True
                 if x is not None and P is not None:
                     maha_ok = self._mahalanobis_ok(x, P, d.xyxy, chi2_thr=16.3)
-                
-                gate[i, j] = ok_cls and iou_ok and app_ok and maha_ok
+
+                gate[i, j] = ok_cls and (iou_ok or strong_app) and app_ok and maha_ok
 
         C[~gate] = 1e6  # invalidate
         return C, gate
 
     @staticmethod
     def _greedy_assign(C: np.ndarray):
+        from scipy.optimize import linear_sum_assignment
         N, M = C.shape
-        matched = []
-        used_r, used_c = set(), set()
-        # up to min(N, M) matches
-        for _ in range(min(N, M)):
-            i, j = divmod(np.argmin(C), M)
-            if C[i, j] >= 1e5:
-                break  # remaining are invalid
-            if i in used_r or j in used_c:
-                C[i, j] = 1e9
-                continue
-            matched.append((i, j))
-            used_r.add(i)
-            used_c.add(j)
-            C[i, :] = 1e9
-            C[:, j] = 1e9
+        if N == 0 or M == 0:
+            return [], list(range(N)), list(range(M))
+        rows, cols = linear_sum_assignment(C)
+        matched, used_r, used_c = [], set(), set()
+        for r, c in zip(rows.tolist(), cols.tolist()):
+            if C[r, c] < 1e5:
+                matched.append((r, c))
+                used_r.add(r)
+                used_c.add(c)
         um_rows = [i for i in range(N) if i not in used_r]
         um_cols = [j for j in range(M) if j not in used_c]
         return matched, um_rows, um_cols
@@ -377,7 +392,7 @@ class BoTSORT(BaseTracker):
             if det_feats is not None and det_feats.numel() > 0 and det_feats.shape[0] > dj:
                 f = det_feats[dj: dj + 1]
                 if getattr(t, "feat", None) is not None:
-                    t.feat = 0.9 * t.feat + 0.1 * f
+                    t.feat = 0.7 * t.feat + 0.3 * f
                     t.feat = torch.nn.functional.normalize(t.feat, dim=1)
                 else:
                     t.feat = f.clone()
@@ -389,17 +404,33 @@ class BoTSORT(BaseTracker):
             if getattr(d, "shape_vec", None) is not None:
                 t.shape_vec = d.shape_vec
 
-        # 5) Create new tracks for unmatched detections
+        # 5) Create new tracks for unmatched detections.
+        #    First check the lost-track gallery — if a reappearing person's appearance
+        #    matches a recently-dead track, reuse that track's ID instead of minting a new one.
         for dj in um_det_idx:
             d = detections[dj]
-            t = Track(self.next_id, d.cls, d.xyxy, bev_points[dj], now_s=now_s)
-            # Init KF with first measurement
+            det_f = (det_feats[dj: dj + 1]
+                     if det_feats is not None and det_feats.numel() > 0
+                     and det_feats.shape[0] > dj else None)
+
+            # Gallery lookup
+            reused_id = None
+            if det_f is not None and self._lost_gallery:
+                best_dist, best_gid = self.gallery_thres, None
+                for gid, (gfeat, _) in self._lost_gallery.items():
+                    dist = float(self._cosine_dist(det_f, gfeat.cpu())[0, 0])
+                    if dist < best_dist:
+                        best_dist, best_gid = dist, gid
+                if best_gid is not None:
+                    reused_id = best_gid
+                    del self._lost_gallery[best_gid]
+
+            tid = reused_id if reused_id is not None else self.next_id
+            t = Track(tid, d.cls, d.xyxy, bev_points[dj], now_s=now_s)
             z0 = xyxy_to_cxcywh(d.xyxy)
-            self.kf_state[self.next_id] = self.kf.init(z0)
-            # Seed appearance
-            if det_feats is not None and det_feats.numel() > 0 and det_feats.shape[0] > dj:
-                t.feat = det_feats[dj: dj + 1].clone()
-            # Seed optional seg info
+            self.kf_state[tid] = self.kf.init(z0)
+            if det_f is not None:
+                t.feat = det_f.clone()
             m = safe_get_mask(d)
             if m is not None:
                 t.mask = m
@@ -407,9 +438,18 @@ class BoTSORT(BaseTracker):
                 t.shape_vec = d.shape_vec
 
             self.tracks.append(t)
-            self.next_id += 1
+            if reused_id is None:
+                self.next_id += 1
 
-        # 6) Prune dead/stale tracks
+        # 6) Update position history for static suppression
+        for t in self.tracks:
+            cx = (t.xyxy[0] + t.xyxy[2]) * 0.5
+            cy = (t.xyxy[1] + t.xyxy[3]) * 0.5
+            if t.track_id not in self._pos_history:
+                self._pos_history[t.track_id] = deque(maxlen=self.static_history)
+            self._pos_history[t.track_id].append((cx, cy))
+
+        # 7) Prune dead/stale tracks; save confirmed ones to the lost-track gallery
         alive: List[Track] = []
         for t in self.tracks:
             too_old_frames = (t.misses > self.max_age)
@@ -420,9 +460,27 @@ class BoTSORT(BaseTracker):
             if not (too_old_frames or too_old_time):
                 alive.append(t)
             else:
-                # cleanup KF state
+                if t.state == "confirmed" and getattr(t, "feat", None) is not None:
+                    self._lost_gallery[t.track_id] = (t.feat.clone(), now_s)
                 self.kf_state.pop(t.track_id, None)
+                self._pos_history.pop(t.track_id, None)
         self.tracks = alive
 
-        return self.tracks
+        # Expire gallery entries older than gallery_ttl_s
+        self._lost_gallery = {
+            gid: (f, ts) for gid, (f, ts) in self._lost_gallery.items()
+            if (now_s - ts) <= self.gallery_ttl_s
+        }
+
+        # 8) Suppress static tracks from output (e.g. lamp-posts detected as person).
+        # Tracks are kept internally for KF continuity; only hidden from callers.
+        def _is_static(tid: int) -> bool:
+            hist = self._pos_history.get(tid)
+            if hist is None or len(hist) < self.static_history:
+                return False
+            pts = np.array(hist)
+            return float(np.max(np.linalg.norm(pts - pts[0], axis=1))) < self.static_min_disp_px
+
+        return [t for t in self.tracks
+                if t.state == "confirmed" and not _is_static(t.track_id)]
 

@@ -60,16 +60,16 @@ def _init_tracker(cfg):
             conf=trk_cfg.get("conf", 0.35),
             iou=trk_cfg.get("iou", 0.6),
             imgsz=trk_cfg.get("imgsz", 640),
-            classes_considered=cfg.get("classes_considered", []),
+            classes_considered=cfg.get("classes_considered", ["person", "cyclist", "bicycle"]),
             top_k=trk_cfg.get("top_k", 50),
             device=trk_cfg.get("device", None),
         )
 
     if name == "botsort" and BoTSORT is not None:
         return BoTSORT(
-            iou_thres=trk_cfg.get("iou_thres", 0.25),
+            iou_thres=trk_cfg.get("iou_thres", 0.05),
             app_thres=trk_cfg.get("app_thres", 0.45),
-            max_age=trk_cfg.get("max_age", 20),
+            max_age=trk_cfg.get("max_age", 30),
             min_hits=trk_cfg.get("min_hits", 2),
             device=trk_cfg.get("device", None),
             enable_gmc=trk_cfg.get("enable_gmc", False),
@@ -115,14 +115,14 @@ def run_pipeline(cfg_path: str, video_id="clip_001", out_dir="out/clip_001"):
         det = Yolov11SegDetector(
             weights=det_cfg.get("weights", "yolo11n-seg.pt"),
             conf_thres=det_cfg.get("conf_thres", 0.30),
-            classes_considered=cfg.get("classes_considered", []),
+            classes_considered=cfg.get("classes_considered", ["person", "cyclist", "bicycle"]),
             device=det_cfg.get("device", None),
-            imgsz=det_cfg.get("imgsz", 640),
+            imgsz=det_cfg.get("imgsz", 960),
         )
     else:
         det = Yolov11Detector(
             conf_thres=det_cfg.get("conf_thres", 0.35),
-            classes_considered=cfg.get("classes_considered", []),
+            classes_considered=cfg.get("classes_considered", ["person", "cyclist", "bicycle"]),
             device=det_cfg.get("device", None),
             imgsz=det_cfg.get("imgsz", 640),
         )
@@ -233,7 +233,7 @@ def run_pipeline(cfg_path: str, video_id="clip_001", out_dir="out/clip_001"):
             if tracks:
                 track_summary = ", ".join([f"#{t.track_id} {t.cls} ({getattr(t,'state','?')})" for t in tracks if t.cls == 'person'])
                 for t in tracks:
-                    if t.cls == 'person' and t.track_id not in total_person:
+                    if t.cls == 'person' and t.state == "confirmed" and t.track_id not in total_person:
                         total_person[t.track_id] = 1
 
                 print(f"[Frame {frame_idx}] Active tracks ({len(tracks)}): {track_summary}")
@@ -287,7 +287,7 @@ def run_pipeline(cfg_path: str, video_id="clip_001", out_dir="out/clip_001"):
         video_id=video_id,
         duration_s=float(sec),
         fps_sampled=float(sample_fps),
-        classes_considered=cfg.get("classes_considered", []),
+        classes_considered=cfg.get("classes_considered", ["person", "cyclist", "bicycle"]),
         lines=cfg.get("count_lines", {}),
         rois=cfg.get("rois", {}),
         tracks=tracks_to_dict(last_tracks),

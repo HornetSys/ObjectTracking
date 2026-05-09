@@ -19,9 +19,10 @@ class Yolov11Detector:
         device: Optional[str] = None,
         imgsz: int = 960
     ):
+        _DEFAULT_CLASSES = ["person", "cyclist", "bicycle"]
         self.conf_thres = float(conf_thres)
-        # [] or None means "no filtering" (accept all)
-        self.classes_considered: Optional[Set[str]] = set(classes_considered) if classes_considered else None
+        effective = classes_considered if classes_considered else _DEFAULT_CLASSES
+        self.classes_considered: Optional[Set[str]] = set(effective)
         self.device = device
         self.imgsz = int(imgsz)
         self.class_min_conf = {}

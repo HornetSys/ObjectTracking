@@ -1,3 +1,5 @@
+.claude
+.DS_*
 demo
 out
 __pycache__

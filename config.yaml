@@ -1,10 +1,10 @@
 video: "demo/sample_video.mp4"
 sample_fps: 6
-classes_considered: ["person", "car", "bicycle"]
+classes_considered: ["person", "bicycle"]   # "cyclist" if your model uses that label
 
 homography:
-  image_points: []   # will be filled by calibrate_click.py
-  bev_points: []     # will be filled by calibrate_click.py
+  image_points: []   # fill with calibrate_click.py
+  bev_points: []     # fill with calibrate_click.py
   undistort: false
 
 count_lines:
@@ -16,42 +16,34 @@ rois:
 det:
   mode: "seg"
   weights: "yolo11s-seg.pt"
-  conf_thres: 0.30          # global floor
-  min_area_px: 120          # drop tiny specks
-  det_interval: 5 
-  class_min_conf:           # stricter per-class thresholds
-    person: 0.30
-    bicycle: 0.30
-    motorcycle: 0.30
-    car: 0.35
-    bus: 0.40
-    truck: 0.40
+  conf_thres: 0.50
+  min_area_px: 120
+  det_interval: 2
+  class_min_conf:
+    person: 0.50
+    bicycle: 0.45
 
-# margin filter for detections (choose ONE mode)
 margin_filter:
   mode: "outer"
   pct: 0.10
 
 tracker:
-  name: "ultralytics"
-  weights: "yolo11s.pt"             # or your local engine/pt
-  tracker_yaml: "botsort_reid.yaml" # ships with ultralytics
-  conf: 0.35
-  iou: 0.6
-  imgsz: 960
+  name: "botsort"
+  iou_thres: 0.05       # low = tolerate fast motion; appearance carries the match
+  app_thres: 0.45       # max cosine distance for appearance match
+  max_age: 30           # frames before a lost track is dropped
+  min_hits: 3           # detections needed to confirm a new track
   device: null
-  top_k: 30
-
-classes_considered: ["person","bicycle","motorcycle","car","bus","truck"]
+  enable_gmc: false
 
 viz:
   enable: true
   out_video_path: "out/clip_001/overlay.mp4"
 
 watch_zone:
-  mode: "poly"          # "rect" | "poly"
+  mode: "poly"
   norm_rect: [[0.2,0.5],[0.6,0.9]]
   norm_poly: [[0.35,0.7],[0.58,0.7],[0.58,0.75],[0.15,0.75]]
   tag: "CROSSWALK_ZONE"
-  hit_mode: "anchor"    # "anchor" | "bbox"
+  hit_mode: "anchor"
   anchor: "bottom_center"

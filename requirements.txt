@@ -3,3 +3,6 @@ numpy
 pydantic
 pyyaml
 ultralytics
+torchreid
+tensorboard
+scipy
