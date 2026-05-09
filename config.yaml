@@ -20,7 +20,7 @@ det:
   min_area_px: 120
   det_interval: 2
   class_min_conf:
-    person: 0.50
+    person: 0.20
     bicycle: 0.45
 
 margin_filter:
